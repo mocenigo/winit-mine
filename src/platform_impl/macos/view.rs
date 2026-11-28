@@ -229,13 +229,23 @@ declare_class!(
             let size = logical_size.to_physical::<u32>(self.scale_factor());
             self.queue_event(WindowEvent::Resized(size));
 
-            // During live resize AppKit stretches the layer's current contents to the new size
-            // before the run loop reaches the redraw point: draw now, inside AppKit's resize
-            // (backport of rust-windowing/winit#4588).
+            // Redraw in AppKit's display pass for this frame (`updateLayer`), which commits in the
+            // same transaction as the new size; drawing here or at the run loop's end shows a
+            // stretched or shifted frame while the window is resized.
+            unsafe { self.setNeedsDisplay(true) };
+        }
+
+        // AppKit then calls `updateLayer` in its display pass, also during live resize.
+        #[method(wantsUpdateLayer)]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        #[method(updateLayer)]
+        fn update_layer(&self) {
+            trace_scope!("updateLayer");
             if let Some(window) = self.ivars()._ns_window.load() {
-                if unsafe { window.inLiveResize() } {
-                    self.ivars().app_delegate.handle_redraw(window.id());
-                }
+                self.ivars().app_delegate.handle_redraw(window.id());
             }
         }
 
