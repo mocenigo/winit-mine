@@ -8,7 +8,7 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSCursor, NSEvent, NSEventPhase, NSResponder, NSTextInputClient,
-    NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
+    NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSCopying,
@@ -228,6 +228,15 @@ declare_class!(
             let logical_size = LogicalSize::new(rect.size.width as f64, rect.size.height as f64);
             let size = logical_size.to_physical::<u32>(self.scale_factor());
             self.queue_event(WindowEvent::Resized(size));
+
+            // During live resize AppKit stretches the layer's current contents to the new size
+            // before the run loop reaches the redraw point: draw now, inside AppKit's resize
+            // (backport of rust-windowing/winit#4588).
+            if let Some(window) = self.ivars()._ns_window.load() {
+                if unsafe { window.inLiveResize() } {
+                    self.ivars().app_delegate.handle_redraw(window.id());
+                }
+            }
         }
 
         #[method(drawRect:)]
@@ -1025,6 +1034,13 @@ impl WinitView {
         let this: Retained<Self> = unsafe { msg_send_id![super(this), init] };
 
         this.setPostsFrameChangedNotifications(true);
+        // Let AppKit redisplay the layer while the view is resized, so layer-backed surfaces
+        // keep painting during live resize.
+        unsafe {
+            this.setLayerContentsRedrawPolicy(
+                NSViewLayerContentsRedrawPolicy::NSViewLayerContentsRedrawDuringViewResize,
+            )
+        };
         let notification_center = unsafe { NSNotificationCenter::defaultCenter() };
         unsafe {
             notification_center.addObserver_selector_name_object(
